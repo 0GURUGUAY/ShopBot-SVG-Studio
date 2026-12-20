@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { offsetClosedContour, parseSvg, type Contour } from '../src/geometry';
-import { estimateCutTimeMinutes, generateSbp, getToolpaths, validate, type Settings } from '../src/sbp';
-const settings:Settings={bitDiameter:3.175,totalDepth:6,passDepth:2,safeZ:10,feedXY:1200,feedZ:300,slowFinalPass:false,cutSide:'centerline',machineWidth:500,machineHeight:500,stockWidth:200,stockHeight:100,stockThickness:18,offsetRight:10,offsetBottom:10,rotation:0};
+import { estimateCutTimeMinutes, generateSbp, getToolpaths, placeContours, validate, type Settings } from '../src/sbp';
+const settings:Settings={bitDiameter:3.175,totalDepth:6,passDepth:2,safeZ:10,feedXY:1200,feedZ:300,slowFinalPass:false,operation:'cut',pocketStepPercent:100,cutSide:'centerline',origin:'bottom-right',machineWidth:500,machineHeight:500,stockWidth:200,stockHeight:100,stockThickness:18,offsetRight:10,offsetBottom:10,rotation:0};
 const rect=`<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><rect x="10" y="10" width="30" height="20"/></svg>`;
 describe('SVG → SBP baseline',()=>{
  it('reads SVG physical dimensions and closed rectangles',()=>{const r=parseSvg(rect);expect(r.width).toBeCloseTo(100);expect(r.height).toBeCloseTo(50);expect(r.contours).toHaveLength(1);expect(r.contours[0].closed).toBe(true);});
+ it('applies rotate transforms to SVG contours',()=>{
+  const r=parseSvg(`<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="10" y="10" width="10" height="40" transform="rotate(30 15 30)"/></svg>`);
+  const points=r.contours[0].points;
+  expect(points[0].x).not.toBeCloseTo(points[1].x,1);
+  expect(r.warnings.some(w=>w.includes('transformations SVG'))).toBe(false);
+ });
  it('parses relative Bézier path commands and closes the contour',()=>{
   const r=parseSvg(`<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="30mm" viewBox="0 0 30 30"><path d="M5 5 c0 10 10 10 10 0 z"/></svg>`);
   expect(r.contours).toHaveLength(1);
@@ -102,6 +108,116 @@ describe('compensation de contour',()=>{
  const bounds=(pts:{x:number;y:number}[])=>({minX:Math.min(...pts.map(p=>p.x)),maxX:Math.max(...pts.map(p=>p.x)),minY:Math.min(...pts.map(p=>p.y)),maxY:Math.max(...pts.map(p=>p.y))});
  it('expands an exterior contour by 3 mm regardless of path direction',()=>{
   for(const contour of [ccw,cw]){const b=bounds(offsetClosedContour(contour,3));expect(b.minX).toBeCloseTo(-3,2);expect(b.maxX).toBeCloseTo(103,2);expect(b.minY).toBeCloseTo(-3,2);expect(b.maxY).toBeCloseTo(53,2);}
+ });
+
+ describe('usinage de poche',()=>{
+  const pocket={...settings,operation:'pocket' as const,bitDiameter:4,totalDepth:4,passDepth:2,pocketStepPercent:100};
+  it('fills a rectangular pocket with bounded passes at each depth',()=>{
+   const contours=parseSvg(rect).contours;
+   const paths=getToolpaths(contours,pocket);
+   expect(paths.length).toBeGreaterThan(1);
+   expect(paths.every(path=>path.closed&&path.points[0].x===path.points.at(-1)?.x&&path.points[0].y===path.points.at(-1)?.y)).toBe(true);
+   const widths=paths.map(path=>bounds(path.points).maxX-bounds(path.points).minX);
+   expect(widths.every((width,i)=>i===0||width<=widths[i-1])).toBe(true);
+   const all=paths.flatMap(path=>path.points);
+   expect(Math.min(...all.map(p=>p.x))).toBeGreaterThanOrEqual(-38.001);
+   expect(Math.max(...all.map(p=>p.x))).toBeLessThanOrEqual(-11.999);
+   expect(Math.min(...all.map(p=>p.y))).toBeGreaterThanOrEqual(11.999);
+   expect(Math.max(...all.map(p=>p.y))).toBeLessThanOrEqual(28.001);
+   const code=generateSbp(contours,pocket);
+   expect(code.match(/^MZ,-2\r?$/gm)).toHaveLength(paths.length);
+   expect(code.match(/^MZ,-4\r?$/gm)).toHaveLength(paths.length);
+   expect(code).toContain('M2,');
+  });
+  it('rejects nested, intersecting and too-small pockets',()=>{
+   const contours=parseSvg(rect).contours;
+   const inner={...contours[0],points:contours[0].points.map(p=>({x:(p.x-10)/3+15,y:(p.y-20)/3+25}))};
+   expect(()=>getToolpaths([contours[0],inner],pocket)).toThrow(/imbriqués/);
+   const overlap={...contours[0],points:contours[0].points.map(p=>({x:p.x+10,y:p.y}))};
+   expect(()=>getToolpaths([contours[0],overlap],pocket)).toThrow(/superposés/);
+   expect(()=>getToolpaths(contours,{...pocket,bitDiameter:40})).toThrow(/trop grande/);
+  });
+  it('rejects invalid stepover instead of generating an incomplete program',()=>{
+   for(const pocketStepPercent of [0,101,NaN])expect(()=>generateSbp(parseSvg(rect).contours,{...pocket,pocketStepPercent})).toThrow();
+  });
+  it('fills curved and concave pockets or explicitly rejects incomplete coverage',()=>{
+   const drawings=[
+    '<circle cx="30" cy="30" r="20"/>',
+    '<path d="M5 5 H45 V15 H20 V45 H5 Z"/>'
+   ];
+   for(const drawing of drawings){
+    const contours=parseSvg(`<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60">${drawing}</svg>`).contours;
+    const code=generateSbp(contours,{...pocket,pocketStepPercent:50});
+    expect(code.match(/^M2,/gm)!.length).toBeGreaterThan(5);
+   }
+  });
+  it('covers the machinable interior of a rectangle at 100% stepover',()=>{
+   const paths=getToolpaths(parseSvg(rect).contours,pocket);
+   const distanceToSegment=(x:number,y:number,a:{x:number;y:number},b:{x:number;y:number})=>{
+    const dx=b.x-a.x,dy=b.y-a.y;
+    const t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(x-a.x-t*dx,y-a.y-t*dy);
+   };
+   for(let x=-38;x<=-12;x+=0.5)for(let y=12;y<=28;y+=0.5){
+    const distance=Math.min(...paths.flatMap(path=>path.points.slice(1).map((point,i)=>distanceToSegment(x,y,path.points[i],point))));
+    expect(distance).toBeLessThanOrEqual(2.001);
+   }
+  });
+  it('covers a circular pocket including its center at 100% stepover',()=>{
+   const circle='<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60"><circle cx="30" cy="30" r="20"/></svg>';
+   const contours=parseSvg(circle).contours;
+   const paths=getToolpaths(contours,pocket);
+   const b=bounds(placeContours(contours,pocket)[0].points);
+   const cx=(b.minX+b.maxX)/2,cy=(b.minY+b.maxY)/2;
+   const distanceToSegment=(x:number,y:number,a:{x:number;y:number},b:{x:number;y:number})=>{
+    const dx=b.x-a.x,dy=b.y-a.y;
+    const t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(x-a.x-t*dx,y-a.y-t*dy);
+   };
+   for(let dx=-18;dx<=18;dx+=1)for(let dy=-18;dy<=18;dy+=1){
+    if(dx*dx+dy*dy>18*18)continue;
+    const distance=Math.min(...paths.flatMap(path=>path.points.slice(1).map((point,i)=>distanceToSegment(cx+dx,cy+dy,path.points[i],point))));
+    expect(distance).toBeLessThanOrEqual(2.13);
+   }
+  });
+  it('adds an intermediate contour when full-width steps would leave the center uncut',()=>{
+   const circle='<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60"><circle cx="30" cy="30" r="22"/></svg>';
+   const contours=parseSvg(circle).contours;
+   const paths=getToolpaths(contours,pocket);
+   const b=bounds(placeContours(contours,pocket)[0].points);
+   const cx=(b.minX+b.maxX)/2,cy=(b.minY+b.maxY)/2;
+   expect(paths.some(path=>Math.max(...path.points.map(p=>Math.hypot(p.x-cx,p.y-cy)))<2.1)).toBe(true);
+  });
+  it('continues inward when a pocket splits into separate lobes',()=>{
+   const drawing='<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="40mm" viewBox="0 0 60 40"><path d="M5 5 H25 V12 H35 V5 H55 V35 H35 V28 H25 V35 H5 Z"/></svg>';
+   const contours=parseSvg(drawing).contours;
+   const paths=getToolpaths(contours,{...pocket,pocketStepPercent:50});
+   const b=bounds(placeContours(contours,pocket)[0].points),middle=(b.minX+b.maxX)/2;
+   expect(paths.some(path=>bounds(path.points).maxX<middle)).toBe(true);
+   expect(paths.some(path=>bounds(path.points).minX>middle)).toBe(true);
+   expect(paths.every(path=>path.closed)).toBe(true);
+  });
+  it('keeps the cutter within a concave boundary along the whole pocket path',()=>{
+   const drawing='<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60"><path d="M5 5 H45 V15 H20 V45 H5 Z"/></svg>';
+   const contours=parseSvg(drawing).contours;
+   const boundary=placeContours(contours,pocket)[0].points;
+   const paths=getToolpaths(contours,{...pocket,pocketStepPercent:50});
+   const distance=(p:{x:number;y:number},a:{x:number;y:number},b:{x:number;y:number})=>{
+    const dx=b.x-a.x,dy=b.y-a.y;
+    const t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy);
+   };
+   for(const path of paths)for(let i=1;i<path.points.length;i++)for(let n=0;n<=10;n++){
+    const a=path.points[i-1],b=path.points[i],t=n/10;
+    const point={x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+    const crossings=boundary.slice(1).filter((edge,j)=>{
+     const start=boundary[j];
+     return (start.y>point.y)!==(edge.y>point.y)&&point.x<(edge.x-start.x)*(point.y-start.y)/(edge.y-start.y)+start.x;
+    }).length;
+    expect(crossings%2).toBe(1);
+    expect(Math.min(...boundary.slice(1).map((edge,j)=>distance(point,boundary[j],edge)))).toBeGreaterThanOrEqual(1.99);
+   }
+  });
  });
  it('shrinks an interior contour by 3 mm regardless of path direction',()=>{
   for(const contour of [ccw,cw]){const b=bounds(offsetClosedContour(contour,-3));expect(b.minX).toBeCloseTo(3,2);expect(b.maxX).toBeCloseTo(97,2);expect(b.minY).toBeCloseTo(3,2);expect(b.maxY).toBeCloseTo(47,2);}

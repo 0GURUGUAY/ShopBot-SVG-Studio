@@ -75,17 +75,59 @@ export function simplifyPoints(points: Pt[], tolerance: number): Pt[] {
   const simplified = [...firstArc, ...secondArc.slice(1, -1), ring[0]];
   return simplified.length >= 4 ? simplified : points.slice();
 }
-function transformPoint(p: Pt, el: Element): Pt {
-  // Apply basic translate/scale transforms from the element and ancestors, from outermost to innermost.
-  const chain: Element[] = []; let node: Element | null = el;
-  while (node && node.tagName.toLowerCase() !== 'svg') { chain.unshift(node); node = node.parentElement; }
-  let x=p.x,y=p.y;
-  for (const e of chain) {
-    const tr=e.getAttribute('transform') || '';
-    const re=/(translate|scale)\s*\(([^)]*)\)/g; let m: RegExpExecArray | null;
-    while ((m=re.exec(tr))) { const a=m[2].trim().split(/[ ,]+/).map(Number); if (m[1]==='translate') { x += a[0] || 0; y += a[1] || 0; } else { x *= a[0] ?? 1; y *= a[1] ?? a[0] ?? 1; } }
+type SvgMatrix = {a:number;b:number;c:number;d:number;e:number;f:number};
+const identityMatrix=():SvgMatrix=>({a:1,b:0,c:0,d:1,e:0,f:0});
+function multiplyMatrix(m:SvgMatrix,n:SvgMatrix):SvgMatrix {
+  return {
+    a:m.a*n.a+m.c*n.b,
+    b:m.b*n.a+m.d*n.b,
+    c:m.a*n.c+m.c*n.d,
+    d:m.b*n.c+m.d*n.d,
+    e:m.a*n.e+m.c*n.f+m.e,
+    f:m.b*n.e+m.d*n.f+m.f,
+  };
+}
+function matrixForTransform(name:string,args:number[]):SvgMatrix {
+  if(name==='matrix'&&args.length===6)return {a:args[0],b:args[1],c:args[2],d:args[3],e:args[4],f:args[5]};
+  if(name==='translate')return {a:1,b:0,c:0,d:1,e:args[0]||0,f:args[1]||0};
+  if(name==='scale')return {a:args[0]||1,b:0,c:0,d:args[1]??args[0]??1,e:0,f:0};
+  if(name==='rotate'){
+    const angle=(args[0]||0)*Math.PI/180;
+    const cos=Math.cos(angle),sin=Math.sin(angle);
+    const rotation={a:cos,b:sin,c:-sin,d:cos,e:0,f:0};
+    if(args.length>=3){
+      const cx=args[1],cy=args[2];
+      const toOrigin={a:1,b:0,c:0,d:1,e:-cx,f:-cy};
+      const fromOrigin={a:1,b:0,c:0,d:1,e:cx,f:cy};
+      return multiplyMatrix(multiplyMatrix(fromOrigin,rotation),toOrigin);
+    }
+    return rotation;
   }
-  return {x,y};
+  if(name==='skewX'){const angle=(args[0]||0)*Math.PI/180;return {a:1,b:0,c:Math.tan(angle),d:1,e:0,f:0};}
+  if(name==='skewY'){const angle=(args[0]||0)*Math.PI/180;return {a:1,b:Math.tan(angle),c:0,d:1,e:0,f:0};}
+  return identityMatrix();
+}
+function elementTransformMatrix(el:Element):SvgMatrix {
+  let matrix=identityMatrix();
+  const transform=el.getAttribute('transform')||'';
+  const re=/([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  let match:RegExpExecArray|null;
+  while((match=re.exec(transform))){
+    const name=match[1];
+    const args=match[2].trim().split(/[\s,]+/).map(Number).filter(Number.isFinite);
+    matrix=multiplyMatrix(matrix,matrixForTransform(name,args));
+  }
+  return matrix;
+}
+function transformPoint(p:Pt,el:Element):Pt {
+  const chain:Element[]=[];let node:Element|null=el;
+  while(node&&node.tagName.toLowerCase()!=='svg'){chain.unshift(node);node=node.parentElement;}
+  let matrix=identityMatrix();
+  for(const element of chain)matrix=multiplyMatrix(matrix,elementTransformMatrix(element));
+  return {
+    x:matrix.a*p.x+matrix.c*p.y+matrix.e,
+    y:matrix.b*p.x+matrix.d*p.y+matrix.f,
+  };
 }
 export function parseSvg(text: string, tolerance = 0.2): SvgResult {
   const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
@@ -118,7 +160,6 @@ export function parseSvg(text: string, tolerance = 0.2): SvgResult {
   });
   if (!contours.length) warnings.push('Aucun contour reconnu. Vérifie que le SVG contient des formes vectorielles simples.');
   if (svg.querySelector('text,image,use,foreignObject')) warnings.push('Le SVG contient du texte, une image ou des références externes : ces éléments ne sont pas convertis en parcours.');
-  if (svg.querySelector('[transform]')) warnings.push('Des transformations SVG sont présentes. Vérifie attentivement les dimensions et la position dans l’aperçu.');
   return {contours,width,height,warnings};
 }
 

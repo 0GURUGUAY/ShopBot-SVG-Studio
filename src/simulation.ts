@@ -1,4 +1,5 @@
 import type { Pt } from './geometry';
+import type { StockOrigin } from './sbp';
 
 export type SimulationMove = {
  from:Pt;
@@ -17,6 +18,7 @@ export type SbpSimulation = {
  stockHeight?:number;
  stockThickness?:number;
  bitDiameter?:number;
+ origin?:StockOrigin;
 };
 
 const rapidXYRate=5000;
@@ -39,6 +41,7 @@ export function parseSbpSimulation(text:string):SbpSimulation{
  let stockHeight:number|undefined;
  let stockThickness:number|undefined;
  let bitDiameter:number|undefined;
+ let origin:StockOrigin|undefined;
 
  const lines=text.replace(/^\uFEFF/,'').split(/\r\n|\n|\r/);
  for(let i=0;i<lines.length;i++){
@@ -88,6 +91,8 @@ export function parseSbpSimulation(text:string):SbpSimulation{
  }
 
  for(const line of lines){
+  const originMatch=line.match(/^'\s*XY zero: stock (bottom-right|center); X positive UP, Y positive LEFT\s*$/i);
+  if(originMatch)origin=originMatch[1].toLowerCase()==='center'?'center':'bottom-right';
   const stock=line.match(/^'\s*Stock X,Y,Z:\s*([+-]?[\d.]+),([+-]?[\d.]+),([+-]?[\d.]+)/i);
   if(stock){
    const height=Number(stock[1]),width=Number(stock[2]);
@@ -97,7 +102,7 @@ export function parseSbpSimulation(text:string):SbpSimulation{
   }
  }
  if(!moves.length)throw new Error('Aucun déplacement XY ou Z pris en charge n’a été trouvé dans le SBP.');
- return{moves,duration:moves.reduce((sum,move)=>sum+move.duration,0),stockWidth,stockHeight,stockThickness,bitDiameter};
+ return{moves,duration:moves.reduce((sum,move)=>sum+move.duration,0),stockWidth,stockHeight,stockThickness,bitDiameter,origin};
 }
 
 export type SimulationFrame={

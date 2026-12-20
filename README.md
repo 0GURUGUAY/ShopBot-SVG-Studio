@@ -11,7 +11,7 @@ Pour générer l'application portable Windows 64 bits, exécuter `npm install`, 
 - Importe des SVG et reconnaît `path` (M/L/H/V/C/Q/Z), `rect`, `circle`, `ellipse`, `line`, `polyline` et `polygon`. Rouvre les SBP exportés avec les données de projet et peut simuler les déplacements des SBP compatibles.
 - Interprète les dimensions SVG physiques mm/cm/in/px/pt/pc, et fournit un aperçu.
 - Simplifie les trajectoires générées avec une tolérance géométrique de 0,1 mm pour éviter les segments inutiles sur les courbes.
-- Refuse les contours ouverts, génère des passes en profondeur et propose une compensation intérieure/extérieure via Clipper.
+- Refuse les contours ouverts, génère des passes en profondeur et propose la découpe de contour ou une poche intérieure via Clipper.
 - Gère une liste locale de fraises (nom et diamètre), avec ajout, modification et suppression. La fraise sélectionnée, les profondeurs et les autres réglages sont mémorisés dans le navigateur.
 - Affiche le bloc, le dessin placé et le centre de fraise compensé. Permet de définir les dimensions du bloc, les décalages et une rotation du dessin entier.
 - Simule les déplacements XY/Z du SBP généré ou importé, avec lecture accélérée, pause, reprise et progression.
@@ -20,7 +20,13 @@ Pour générer l'application portable Windows 64 bits, exécuter `npm install`, 
 
 **Cette version est un prototype de développement, pas un post-processeur certifié.** Les transformations SVG imbriquées sont seulement partiellement prises en charge; les arcs `A`, les chemins complexes, les styles qui masquent des formes, les contours auto-intersectés, les trous/îlots imbriqués et certains décalages complexes doivent être convertis ou vérifiés dans un logiciel vectoriel/CAM. La compensation bloque si Clipper retourne plusieurs contours. Les dimensions de table sont à régler selon la course utile réelle.
 
-La simplification limite l'écart entre le contour interprété et le parcours à 0,1 mm, mais peut retirer des détails plus petits que cette tolérance. Vérifie toujours le résultat dans SB3 Preview.
+Pour les découpes de contour, la simplification limite l'écart entre le contour interprété et le parcours à 0,1 mm, mais peut retirer des détails plus petits que cette tolérance. Vérifie toujours le résultat dans SB3 Preview.
+
+## Découpe ou poche
+
+Dans **Type d'usinage**, sélectionner **Découpe de contour** ou **Poche intérieure**. La découpe conserve le choix extérieur, intérieur ou sur la ligne. La poche usine l'intérieur de chaque contour fermé avec des contours successifs du bord vers le centre, sans ajouter de découpe extérieure. Chaque contour est usiné aux profondeurs prévues, avec remontée et plongée entre les parcours. Les contours imbriqués, superposés, qui se touchent ou auto-intersectés sont refusés ; les îlots ne sont pas pris en charge. La poche bloque aussi les SVG contenant des éléments signalés comme non convertis.
+
+La largeur maximale entre passages est réglable de 1 à 100 % du diamètre, initialisée à **100 %**. Des contours supplémentaires plus rapprochés peuvent être ajoutés pour couvrir les zones restantes. Un engagement de 100 % peut imposer une coupe sur toute la largeur de la fraise et n'est pas nécessairement adapté à la machine, au matériau ou à l'outil. Adapter la largeur, la profondeur par passe et les avances. Chaque parcours commence par une **plongée verticale** : utiliser une fraise adaptée. Les angles intérieurs et les zones trop étroites pour la fraise peuvent conserver de la matière. Le programme contrôle approximativement la couverture de la zone accessible et bloque l'export si elle est insuffisante ; ce contrôle n'est pas une simulation volumique certifiée. Vérifier le résultat dans SB3 Preview et sur une chute.
 
 ## Fraises, bloc et placement
 
@@ -28,7 +34,9 @@ Dans « Fraise sélectionnée », choisir la fraise à utiliser. Modifier son no
 
 La liste des fraises, la sélection, les profondeurs totale/par passe, les avances, les courses machine, les dimensions du bloc et son placement sont sauvegardés automatiquement dans `localStorage`. Cette mémoire est propre au navigateur et à l'adresse utilisée (par exemple `localhost:5173`), et peut être effacée par le navigateur. Les erreurs de stockage sont affichées. Le SVG importé n'est pas conservé après rechargement.
 
-**Repère spécifique à cette CNC : le zéro XY est au coin inférieur droit du bloc, X positif vers le haut de l'aperçu et Y positif vers la gauche.** Le bloc s'étend donc de X=0 à sa hauteur et de Y=0 à sa largeur. Les anciennes options « bas-gauche/centre » du dessin sont remplacées par ce repère fixe ; il ne s'agit pas d'un réglage automatique des zéros physiques.
+**Origine XY sur le bloc** : choisir le coin inférieur droit (par défaut et pour les anciens projets) ou le centre. Dans les deux cas, X positif va vers le haut de l'aperçu et Y positif vers la gauche. Avec l'origine au centre, le bloc s'étend de X = −hauteur/2 à +hauteur/2 et de Y = −largeur/2 à +largeur/2. Les décalages du dessin restent mesurés depuis les bords, quel que soit le repère choisi.
+
+**Le choix ne règle pas les zéros physiques.** Régler le zéro XY dans SB3 à l'endroit choisi avant l'usinage. Avec l'origine au centre, vérifier que les déplacements négatifs et positifs sont possibles de part et d'autre du zéro ; la seule comparaison des dimensions du bloc avec les courses machine ne garantit pas sa position réelle sur la table. Vérifier également le comportement de `JH` et le dégagement de la fraise avant son exécution.
 
 - **Bloc X** : hauteur du bloc dans l'aperçu ; **Bloc Y** : largeur ; **Bloc Z** : épaisseur.
 - **Depuis le bas (axe X)** et **Depuis la droite (axe Y)** : distances entre les bords du bloc et la boîte englobante du dessin après rotation, avant compensation.
@@ -39,7 +47,7 @@ La liste des fraises, la sélection, les profondeurs totale/par passe, les avanc
 
 ## Simulation CNC
 
-La section **Simulation CNC** lit les commandes du SBP généré. La fraise part du zéro XY **(0,0)** et suit le premier déplacement rapide. La **vue 3D axonométrique** montre le bloc, l'outil et les sillons de coupe colorés selon leur profondeur de passe ; la valeur Z courante est affichée en évidence. Le sélecteur permet aussi de revenir à la vue de dessus. Les boutons **Lire/Pause** et **Recommencer** et le curseur permettent de parcourir le programme. La lecture est accélérée (×10) ; sa durée estimée ne tient pas compte des accélérations réelles de la machine.
+La section **Simulation CNC** lit les commandes du SBP généré. La fraise est supposée partir du zéro XY **(0,0)**, au coin ou au centre selon le repère enregistré dans le SBP. Les déplacements `JH` ne sont pas simulés. Pour un SBP importé sans indication de repère, la simulation suppose le repère sélectionné dans l'interface. La **vue 3D axonométrique** montre le bloc, l'outil et les sillons de coupe colorés selon leur profondeur de passe ; la valeur Z courante est affichée en évidence. Le sélecteur permet aussi de revenir à la vue de dessus. Les boutons **Lire/Pause** et **Recommencer** et le curseur permettent de parcourir le programme. La lecture est accélérée (×10) ; sa durée estimée ne tient pas compte des accélérations réelles de la machine.
 
 Un fichier `.sbp` peut aussi être importé directement pour la simulation. Les fichiers de projet de l'application restaurent le dessin et les réglages, puis leur programme est simulé. Un SBP standard compatible est lu uniquement comme programme de simulation : il ne remplace pas le dessin ni les réglages actuels. La simulation ne prend en charge que les mouvements `J2`, `M2`, `JZ` et `MZ`, les avances `MS` et les commandes de démarrage/fin générées par l'application ; une commande inconnue bloque la simulation plutôt que d'afficher un parcours incomplet. La vue 3D est une représentation axonométrique simplifiée des trajectoires et profondeurs, pas un calcul volumique exact de matière. Aucune commande SBP n'est exécutée par l'application. Cette visualisation ne remplace pas le **Preview SB3** et ne modélise pas les fixations.
 
@@ -47,7 +55,7 @@ L'export bloque les profondeurs supérieures à l'épaisseur du bloc, les blocs 
 
 ## SBP de test à 0,1 mm
 
-Le bouton **Exporter le SBP de test** télécharge un second programme nommé `nom-test-0.1mm.sbp`. Il suit tous les contours avec **une seule passe par contour à Z=-0,1 mm**, sans modifier les profondeurs du programme normal ni les réglages mémorisés. Le placement, la rotation, la compensation, la fraise, les avances et le Z de sécurité restent identiques. Les contrôles portent sur les réglages effectifs du test, dont l'épaisseur minimale de 0,1 mm.
+Le bouton **Exporter le SBP de test** télécharge un second programme nommé `nom-test-0.1mm.sbp`. Il suit tous les parcours avec **une seule profondeur à Z=-0,1 mm**, sans modifier les profondeurs du programme normal ni les réglages mémorisés. Pour une poche, cela inclut tous ses passages intérieurs. Le placement, la rotation, la compensation, la fraise, les avances et le Z de sécurité restent identiques. Les contrôles portent sur les réglages effectifs du test, dont l'épaisseur minimale de 0,1 mm.
 
 Le test conserve la routine de démarrage, **y compris C6 qui démarre le moteur**, et se termine par `JH`, puis `C7` : ce n'est pas un essai à vide. Vérifier le zéro Z et le programme dans SB3 Preview avant utilisation. Le bloc de commentaires de configuration en fin de fichier est omis du SBP de test : il ne contient donc pas le SVG ni les données permettant de restaurer le projet. Les commentaires courts du programme sont conservés. Le SBP normal reste exportable séparément avec ses profondeurs habituelles et toutes ses données réimportables.
 
@@ -63,9 +71,9 @@ Chaque SBP normal exporté par l'interface (hors SBP de test) contient, en comme
 
 Utiliser **Importer SVG / SBP** et choisir le SBP pour restaurer le projet. L'import remplace le dessin, la liste de fraises et les réglages actuels ; les réglages restaurés sont ensuite mémorisés dans le navigateur. Les commandes SBP ne sont **jamais exécutées à l'import**. Le parcours est recalculé depuis le SVG et les réglages intégrés : les modifications manuelles des commandes de mouvement ne sont pas importées.
 
-Le bloc `SHOPBOT-STUDIO-PROJECT-BEGIN 1` / `SHOPBOT-STUDIO-PROJECT-END` contient du JSON encodé en URI, réparti en commentaires ASCII numérotés pour préserver les accents et éviter d'insérer le contenu du SVG dans les commandes machine. Ne pas modifier ni supprimer ces commentaires si le projet doit être réouvert. Le fichier embarque le SVG complet et la liste de fraises : ils sont donc partagés avec toute personne recevant le SBP.
+Le bloc `SHOPBOT-STUDIO-PROJECT-BEGIN 1` (ou `3` pour une poche concentrique) / `SHOPBOT-STUDIO-PROJECT-END` contient du JSON encodé en URI, réparti en commentaires ASCII numérotés pour préserver les accents et éviter d'insérer le contenu du SVG dans les commandes machine. Ne pas modifier ni supprimer ces commentaires si le projet doit être réouvert. Le fichier embarque le SVG complet et la liste de fraises : ils sont donc partagés avec toute personne recevant le SBP.
 
-Les anciens SBP sans ces données, les versions ou repères incompatibles, les données tronquées et les configurations invalides ne restaurent pas le projet ouvert. Si leurs commandes de mouvement sont prises en charge, ils peuvent néanmoins être chargés séparément pour la simulation sans remplacer le dessin ni les réglages. Un projet dont les réglages dépassent le bloc peut être restauré pour correction, mais son export reste bloqué par les contrôles usuels.
+Les anciens projets sans réglage d'origine sont restaurés avec l'origine au coin inférieur droit ; ceux sans type d'usinage restent en découpe. Les anciens projets de poche en version 2 restent importables : la simulation lit leur programme initial, mais le réexport utilise les contours concentriques. Les versions antérieures de l'application ne peuvent pas restaurer un projet enregistré avec l'origine centrale ou une poche concentrique. Les anciens SBP sans données de projet, les versions ou repères incompatibles, les données tronquées et les configurations invalides ne restaurent pas le projet ouvert. Si leurs commandes de mouvement sont prises en charge, ils peuvent néanmoins être chargés séparément pour la simulation sans remplacer le dessin ni les réglages. Un projet dont les réglages dépassent le bloc peut être restauré pour correction, mais son export reste bloqué par les contrôles usuels.
 
 ## Routine de démarrage
 

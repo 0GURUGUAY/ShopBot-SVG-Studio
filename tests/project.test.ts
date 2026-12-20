@@ -13,13 +13,13 @@ function fixture(){
  Object.assign(preferences.settings,{bitDiameter:6,totalDepth:12,passDepth:3,stockWidth:400,stockHeight:300,stockThickness:22,offsetRight:40,offsetBottom:50,rotation:37,feedXY:900,feedZ:200,safeZ:12,cutSide:'inside'});
  return preferences;
 }
-function editPayload(code:string,edit:(value:Record<string,unknown>)=>void):string {
+function editPayload(code:string,edit:(value:Record<string,unknown>)=>void,version=1):string {
  const chunks=[...code.matchAll(/^' SHOPBOT-STUDIO-DATA \d+ (\S+)/gm)].map(m=>m[1]);
  const value:Record<string,unknown>=JSON.parse(decodeURIComponent(chunks.join('')));
  edit(value);
  const encoded=encodeURIComponent(JSON.stringify(value)).match(/.{1,160}/g)!;
  return code.slice(0,code.indexOf("' SHOPBOT-STUDIO-PROJECT-BEGIN"))+
-  ["' SHOPBOT-STUDIO-PROJECT-BEGIN 1",...encoded.map((chunk,i)=>`' SHOPBOT-STUDIO-DATA ${i+1} ${chunk}`),`' SHOPBOT-STUDIO-PROJECT-END ${encoded.length}`].join('\r\n');
+  [`' SHOPBOT-STUDIO-PROJECT-BEGIN ${version}`,...encoded.map((chunk,i)=>`' SHOPBOT-STUDIO-DATA ${i+1} ${chunk}`),`' SHOPBOT-STUDIO-PROJECT-END ${encoded.length}`].join('\r\n');
 }
 describe('self-contained SBP projects',()=>{
  it('exports one 0.1 mm test pass per contour without changing normal settings or XY moves',()=>{
@@ -40,6 +40,32 @@ describe('self-contained SBP projects',()=>{
   expect(test).toBe(generateSbp(parseSvg(multiple).contours,{...preferences.settings,totalDepth:0.1,passDepth:0.1}));
   expect(()=>readProjectSbp(test)).toThrow(/ne contient pas/);
   expect(readProjectSbp(normal).preferences).toEqual(preferences);
+ });
+ it('round-trips pocket projects without letting older project versions interpret them as cuts',()=>{
+  const preferences=fixture();preferences.settings.operation='pocket';preferences.settings.pocketStepPercent=50;
+  const code=generateProjectSbp(svg,'poche.svg',preferences);
+  expect(code).toContain("' SHOPBOT-STUDIO-PROJECT-BEGIN 3");
+  expect(readProjectSbp(code)).toMatchObject({version:3,preferences});
+  expect(()=>readProjectSbp(code.replace("' SHOPBOT-STUDIO-PROJECT-BEGIN 3","' SHOPBOT-STUDIO-PROJECT-BEGIN 1"))).toThrow(/Version/);
+  preferences.settings.slowFinalPass=true;
+  const test=generateTestProjectSbp(svg,preferences);
+  expect(test.match(/^MZ,.*$/gm)?.every(line=>line.trim()==='MZ,-0.1')).toBe(true);
+ });
+ it('restores legacy version 2 pocket projects and re-exports them as version 3',()=>{
+  const preferences=fixture();preferences.settings.operation='pocket';
+  const code=generateProjectSbp(svg,'poche.svg',preferences);
+  const legacy=editPayload(code,value=>{value.version=2;},2);
+  const restored=readProjectSbp(legacy);
+  expect(restored).toMatchObject({version:2,preferences});
+  expect(readProjectSbp(generateProjectSbp(restored.svgText,restored.fileName,restored.preferences)).version).toBe(3);
+ });
+ it('blocks pocket exports when the SVG has elements the parser cannot convert',()=>{
+  const preferences=fixture();preferences.settings.operation='pocket';
+  const unsupported=svg.replace('</svg>','<text x="0" y="0">texte</text></svg>');
+  expect(()=>generateProjectSbp(unsupported,'dessin.svg',preferences)).toThrow(/éléments non convertis/);
+  expect(()=>generateTestProjectSbp(unsupported,preferences)).toThrow(/éléments non convertis/);
+  preferences.settings.operation='cut';
+  expect(()=>generateProjectSbp(unsupported,'dessin.svg',preferences)).not.toThrow();
  });
  it('validates test depth and placement independently of production depth',()=>{
   const preferences=fixture();
@@ -69,6 +95,24 @@ describe('self-contained SBP projects',()=>{
    units:'mm',coordinateSystem:'bottom-right-x-up-y-left-z-top',startupCommands:startupCommands(preferences.settings.bitDiameter)
   });
  });
+  it('archives the centered origin and rejects a conflicting coordinate system',()=>{
+   const preferences=fixture();preferences.settings.origin='center';
+   const code=generateProjectSbp(svg,'drawing.svg',preferences);
+   const restored=readProjectSbp(code);
+   expect(restored.coordinateSystem).toBe('center-x-up-y-left-z-top');
+   expect(restored.preferences.settings.origin).toBe('center');
+   expect(generateProjectSbp(restored.svgText,restored.fileName,restored.preferences)).toBe(code);
+   expect(generateTestProjectSbp(svg,preferences)).toContain("' XY zero: stock center;");
+   expect(()=>readProjectSbp(editPayload(code,value=>{value.coordinateSystem='bottom-right-x-up-y-left-z-top';}))).toThrow(/repère/);
+  });
+  it('restores older projects without an origin as bottom-right',()=>{
+   const code=editPayload(generateProjectSbp(svg,'drawing.svg',fixture()),value=>{
+    const preferences=fixture();
+    const {origin:_,...settings}=preferences.settings;
+    value.preferences={...preferences,settings};
+   });
+   expect(readProjectSbp(code).preferences.settings.origin).toBe('bottom-right');
+  });
  it('recreates an identical executable program and archived project on re-export',()=>{
   const code=generateProjectSbp(svg,'drawing.svg',fixture()), restored=readProjectSbp(code);
   expect(generateProjectSbp(restored.svgText,restored.fileName,restored.preferences)).toBe(code);

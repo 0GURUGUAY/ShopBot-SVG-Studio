@@ -1,6 +1,8 @@
 import type { Contour, Pt } from './geometry';
 import { getBounds, offsetClosedContour, simplifyPoints } from './geometry';
-export type Settings = { bitDiameter:number; totalDepth:number; passDepth:number; safeZ:number; feedXY:number; feedZ:number; slowFinalPass:boolean; cutSide:'outside'|'inside'|'centerline'; machineWidth:number; machineHeight:number; stockWidth:number; stockHeight:number; stockThickness:number; offsetRight:number; offsetBottom:number; rotation:number };
+import { getPocketPaths } from './pocket';
+export type StockOrigin = 'bottom-right'|'center';
+export type Settings = { bitDiameter:number; totalDepth:number; passDepth:number; safeZ:number; feedXY:number; feedZ:number; slowFinalPass:boolean; operation:'cut'|'pocket'; pocketStepPercent:number; cutSide:'outside'|'inside'|'centerline'; origin:StockOrigin; machineWidth:number; machineHeight:number; stockWidth:number; stockHeight:number; stockThickness:number; offsetRight:number; offsetBottom:number; rotation:number };
 const pathSimplificationToleranceMm = 0.1;
 const fmt=(n:number)=>{if(!Number.isFinite(n))throw new Error('Valeur numérique invalide.');return n.toFixed(3).replace(/\.?(0+)$/,'').replace(/\.$/,'') || '0';};
 export function startupCommands(bitDiameter:number):string[] {
@@ -15,7 +17,9 @@ export function placeContours(contours:Contour[],s:Settings):Contour[]{
  return rotated.map(c=>({...c,points:c.points.map(p=>({x:p.x-b.x-b.width-roundPosition(s.offsetRight),y:p.y-b.y+roundPosition(s.offsetBottom)}))}));
 }
 export function getToolpaths(contours:Contour[],s:Settings):Contour[]{
- return placeContours(contours,s).map(c=>{
+ const placed=placeContours(contours,s);
+ if(s.operation==='pocket')return getPocketPaths(placed,s.bitDiameter,s.pocketStepPercent);
+ return placed.map(c=>{
   const points=s.cutSide==='centerline'?cleanPoints(c.points):offsetClosedContour(c,(s.bitDiameter/2)*(s.cutSide==='outside'?1:-1));
   return {...c,points:simplifyPoints(points,pathSimplificationToleranceMm)};
  });
@@ -47,6 +51,9 @@ export function estimateCutTimeMinutes(contours:Contour[],s:Settings):number{
 }
 export function validate(contours:Contour[],s:Settings){const errors:string[]=[];const warnings:string[]=[];
  if(Object.values(s).some(value=>typeof value==='number'&&!Number.isFinite(value)))errors.push('Tous les paramètres numériques doivent être finis.');
+ if(s.origin!=='bottom-right'&&s.origin!=='center')errors.push('Origine XY invalide.');
+ if(s.operation!=='cut'&&s.operation!=='pocket')errors.push('Type d’usinage invalide.');
+ if(s.operation==='pocket'&&(s.pocketStepPercent<1||s.pocketStepPercent>100))errors.push('La largeur de passe de poche doit être comprise entre 1 et 100 %.');
  if(!contours.length)errors.push('Aucun contour à usiner.');
  if(s.bitDiameter<=0)errors.push('Le diamètre de fraise doit être supérieur à zéro.');
  if(s.totalDepth<=0)errors.push('La profondeur totale doit être positive.');
@@ -64,7 +71,7 @@ export function validate(contours:Contour[],s:Settings){const errors:string[]=[]
  if(!errors.length){
   try{
    const paths=getToolpaths(contours,s), b=getBounds(paths), radius=s.bitDiameter/2, epsilon=0.00001;
-   if(paths.some(c=>c.points.length<4))errors.push('Un parcours compensé est invalide.');
+   if(paths.some(c=>c.points.length<(c.closed?4:2)))errors.push('Un parcours compensé est invalide.');
    if(b.x-radius < -s.stockWidth-epsilon || b.x+b.width+radius > epsilon || b.y-radius < -epsilon || b.y+b.height+radius > s.stockHeight+epsilon)
     errors.push('La découpe ou l’enveloppe de la fraise dépasse le bloc. Ajustez les décalages, la rotation ou les dimensions.');
   }catch(e){errors.push(e instanceof Error?e.message:String(e));}
@@ -74,10 +81,12 @@ export function generateSbp(contours:Contour[],s:Settings,projectComments:string
  if(projectComments.some(line=>!line.startsWith("' ")||/[\r\n]/.test(line)))throw new Error('Commentaire de projet SBP invalide.');
  const v=validate(contours,s);if(v.errors.length)throw new Error(v.errors.join('\n'));
  // Screen coordinates are right/up; this machine uses X up and Y left.
- const paths=getToolpaths(contours,s).map(c=>c.points.map(p=>({x:p.y,y:-p.x})));
- const lines:string[]=[...startupCommands(s.bitDiameter),"' ShopBot SVG Studio v0.1 - VERIFY IN SB3 PREVIEW BEFORE CUTTING","' Units must be configured as MILLIMETERS in SB3","' XY zero: stock bottom-right; X positive UP, Y positive LEFT",`' Stock X,Y,Z: ${fmt(s.stockHeight)},${fmt(s.stockWidth)},${fmt(s.stockThickness)}`,`' Rotation CCW degrees: ${fmt(s.rotation)}`,"' Z zero assumed at TOP SURFACE of stock","' WARNING: startup uses JH and starts spindle with C6 before PAUSE","SA",`MS,${fmt(s.feedXY/60)},${fmt(s.feedXY/60)},${fmt(s.feedZ/60)}`,`JZ,${fmt(s.safeZ)}`];
+ const shiftX=s.origin==='center'?s.stockHeight/2:0, shiftY=s.origin==='center'?s.stockWidth/2:0;
+ const paths=getToolpaths(contours,s).map(c=>c.points.map(p=>({x:p.y-shiftX,y:-p.x-shiftY})));
+ const originLabel=s.origin==='center'?'center':'bottom-right';
+ const lines:string[]=[...startupCommands(s.bitDiameter),"' ShopBot SVG Studio v0.1 - VERIFY IN SB3 PREVIEW BEFORE CUTTING","' Units must be configured as MILLIMETERS in SB3",`' XY zero: stock ${originLabel}; X positive UP, Y positive LEFT`,`' Stock X,Y,Z: ${fmt(s.stockHeight)},${fmt(s.stockWidth)},${fmt(s.stockThickness)}`,`' Rotation CCW degrees: ${fmt(s.rotation)}`,"' Z zero assumed at TOP SURFACE of stock","' WARNING: startup uses JH and starts spindle with C6 before PAUSE","SA",`MS,${fmt(s.feedXY/60)},${fmt(s.feedXY/60)},${fmt(s.feedZ/60)}`,`JZ,${fmt(s.safeZ)}`];
  paths.forEach((p,idx)=>{
-  if(p.length<4)throw new Error(`Parcours ${idx+1} invalide.`);
+  if(p.length<2)throw new Error(`Parcours ${idx+1} invalide.`);
   lines.push(`' Contour ${idx+1}`);
   for(const pass of cutPasses(s)){
     const isSlowPass=pass.feedFactor===0.5;

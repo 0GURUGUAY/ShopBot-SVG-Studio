@@ -19,6 +19,32 @@ describe('placement du dessin et repère machine',()=>{
   expect(code).toContain('M2,15,10\r\nM2,35,10\r\nM2,35,40\r\nM2,15,40');
   expect(code).toContain("' Stock X,Y,Z: 200,300,18");
  });
+ it('changes only the coordinate origin, not placement or the cutter envelope',()=>{
+  const centered={...settings,origin:'center' as const};
+  expect(placeContours([rectangle],centered)).toEqual(placeContours([rectangle],settings));
+  const code=generateSbp([rectangle],centered);
+  expect(code).toContain("' XY zero: stock center; X positive UP, Y positive LEFT");
+  expect(code).toContain('J2,-85,-110\r\n');
+  expect(code).toContain('M2,-85,-140\r\nM2,-65,-140\r\nM2,-65,-110\r\nM2,-85,-110');
+  expect(validate([rectangle],centered).errors).toEqual(validate([rectangle],settings).errors);
+  expect(validate([rectangle],{...centered,offsetRight:0}).errors.join()).toMatch(/dépasse le bloc/);
+ });
+ it('exports coordinates on both sides of the centered origin',()=>{
+  const code=generateSbp([rectangle],{...settings,origin:'center',stockHeight:50,stockWidth:50,offsetRight:10,offsetBottom:15});
+  expect(code).toContain('J2,-10,15\r\n');
+  expect(code).toContain('M2,-10,-15\r\nM2,10,-15\r\nM2,10,15\r\n');
+ });
+ it('translates compensated rotated paths without changing their shape',()=>{
+  const s={...settings,cutSide:'outside' as const,rotation:37,stockHeight:200.1,stockWidth:300.1};
+  const coordinates=(code:string)=>code.split('\r\n').filter(line=>/^(J2|M2),/.test(line)).map(line=>line.split(',').slice(1).map(Number));
+  const corner=coordinates(generateSbp([rectangle],s));
+  const center=coordinates(generateSbp([rectangle],{...s,origin:'center'}));
+  expect(center).toHaveLength(corner.length);
+  center.forEach(([x,y],i)=>{
+   expect(x).toBeCloseTo(corner[i][0]-s.stockHeight/2,2);
+   expect(y).toBeCloseTo(corner[i][1]-s.stockWidth/2,2);
+  });
+ });
  it.each([90,-90,180,360])('rotates the whole drawing by %s degrees and keeps it closed',rotation=>{
   const placed=placeContours([rectangle],{...settings,rotation});
   const b=getBounds(placed), swapped=Math.abs(rotation)===90;

@@ -6,7 +6,7 @@ export type Preferences = { version:1; tools:Tool[]; selectedToolId:string; sett
 export const storageKey = 'shopbot-svg-studio.preferences.v1';
 export const initialSettings:Settings = {
  bitDiameter:3.175,totalDepth:6,passDepth:2,safeZ:10,feedXY:1200,feedZ:300,slowFinalPass:false,
- cutSide:'outside',machineWidth:1200,machineHeight:2400,
+ operation:'cut',pocketStepPercent:100,cutSide:'outside',origin:'bottom-right',machineWidth:1200,machineHeight:2400,
  stockWidth:300,stockHeight:200,stockThickness:18,offsetRight:10,offsetBottom:10,rotation:0
 };
 export function defaultPreferences():Preferences {
@@ -34,11 +34,22 @@ export function parsePreferences(text:string):Preferences {
   }else if(key==='cutSide'){
    if(saved!=='inside'&&saved!=='outside'&&saved!=='centerline')throw new Error('Type de contour enregistré invalide.');
    settings[key]=saved;
+  }else if(key==='origin'){
+   if(saved===undefined)continue;
+   if(saved!=='bottom-right'&&saved!=='center')throw new Error('Origine XY enregistrée invalide.');
+   settings[key]=saved;
+  }else if(key==='operation'){
+   if(saved===undefined)continue;
+   if(saved!=='cut'&&saved!=='pocket')throw new Error('Type d’usinage enregistré invalide.');
+   settings[key]=saved;
   }else{
+   if(key==='pocketStepPercent'&&saved===undefined)continue;
    if(typeof saved!=='number'||!Number.isFinite(saved))throw new Error('Paramètre numérique enregistré invalide.');
    settings[key]=saved;
   }
  }
+ if(settings.operation==='pocket'&&value.settings.pocketStepPercent===undefined)
+  throw new Error('Largeur de passe de poche enregistrée manquante.');
  if(settings.bitDiameter!==selected.diameter)throw new Error('Le diamètre enregistré ne correspond pas à la fraise sélectionnée.');
  settings.offsetRight=roundPosition(settings.offsetRight);
  settings.offsetBottom=roundPosition(settings.offsetBottom);

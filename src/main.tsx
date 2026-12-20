@@ -32,7 +32,11 @@ function App(){
   try{savePreferences(preferences);setStorageError('');}
   catch(e){setStorageError(`Enregistrement impossible : ${e instanceof Error?e.message:String(e)} Les modifications ne seront pas conservées après rechargement.`);}
  },[preferences]);
- const validation=useMemo(()=>validate(parsed.contours,settings),[parsed,settings]);
+ const validation=useMemo(()=>{
+  const result=validate(parsed.contours,settings);
+  if(settings.operation==='pocket'&&parsed.warnings.length)result.errors.push('Poche impossible : le SVG contient des éléments non convertis. Corrigez les avertissements avant export.');
+  return result;
+ },[parsed,settings]);
  const estimatedMinutes=useMemo(()=>validation.errors.length?null:estimateCutTimeMinutes(parsed.contours,settings),[parsed,settings,validation]);
  const code=useMemo(()=>{try{return generateProjectSbp(svgText,fileName,preferences)}catch(e){return `; Génération bloquée : ${e instanceof Error?e.message:String(e)}`}},[svgText,fileName,preferences]);
  const simulationSource=simulationProgramOverride??code;
@@ -72,10 +76,14 @@ function App(){
  const previewHeight=Number.isFinite(settings.stockHeight)&&settings.stockHeight>0?settings.stockHeight:200;
  const simulationStockWidth=simulation.program?.stockWidth??previewWidth;
  const simulationStockHeight=simulation.program?.stockHeight??previewHeight;
+ const simulationOrigin=simulation.program?.origin??settings.origin;
+ const simulationOriginX=simulationOrigin==='center'?simulationStockHeight/2:0;
+ const simulationOriginY=simulationOrigin==='center'?simulationStockWidth/2:0;
  const simulationMargin=Math.max(simulationStockWidth,simulationStockHeight)*0.12;
  const simulationStockThickness=simulation.program?.stockThickness??settings.stockThickness;
  const sceneScale=Math.min(600/Math.max(simulationStockWidth+simulationStockHeight,1),270/Math.max((simulationStockWidth+simulationStockHeight)*.36+simulationStockThickness*.65,1));
  const sceneTop=44, sceneCenter=400;
+ const projectSimulationPoint=(x:number,y:number,z:number)=>project3DPoint(x+simulationOriginX,y+simulationOriginY,z,sceneScale,sceneCenter,sceneTop);
  const sceneA=project3DPoint(0,0,0,sceneScale,sceneCenter,sceneTop);
  const sceneB=project3DPoint(simulationStockHeight,0,0,sceneScale,sceneCenter,sceneTop);
  const sceneC=project3DPoint(simulationStockHeight,simulationStockWidth,0,sceneScale,sceneCenter,sceneTop);
@@ -92,6 +100,8 @@ function App(){
  const viewMinY=Math.min(0,Number.isFinite(previewBounds.y)?previewBounds.y:0);
  const viewMaxY=Math.max(previewHeight,Number.isFinite(previewBounds.y+previewBounds.height)?previewBounds.y+previewBounds.height:0);
  const margin=Math.max(viewMaxX-viewMinX,viewMaxY-viewMinY)*0.12;
+ const previewOriginX=settings.origin==='center'?-previewWidth/2:0;
+ const previewOriginY=settings.origin==='center'?previewHeight/2:0;
  function update<K extends keyof Settings>(key:K,value:Settings[K]){
   const rounded=(key==='offsetRight'||key==='offsetBottom')&&typeof value==='number'?roundPosition(value):value;
   setPreferences(p=>({...p,settings:{...p.settings,[key]:rounded}}));
@@ -128,7 +138,7 @@ function App(){
     const tool=project.preferences.tools.find(t=>t.id===project.preferences.selectedToolId)!;
     setSvgText(project.svgText);setParsed(result);setFileName(project.fileName);setPreferences(project.preferences);
     setToolName(tool.name);setToolDiameter(tool.diameter);setSimulationProgramOverride(txt);
-    setNotice(`${file.name} restauré et chargé dans la simulation : dessin, liste de fraises et réglages du projet importés. Le SBP est lu comme des données, jamais exécuté.`);
+    setNotice(project.version===2?`${file.name} restauré. La simulation affiche le SBP importé ; le réexport utilisera les nouveaux parcours concentriques de poche.`:`${file.name} restauré et chargé dans la simulation : dessin, liste de fraises et réglages du projet importés. Le SBP est lu comme des données, jamais exécuté.`);
    }catch{
     parseSbpSimulation(txt);
     setSimulationProgramOverride(txt);
@@ -152,20 +162,22 @@ function App(){
    <section className="panel drawing-panel"><div className="panel-head"><div><span className="step">01</span><h3>Dessin source</h3></div><label className="upload">Importer SVG / SBP<input type="file" accept=".svg,.sbp,image/svg+xml" onChange={e=>{loadFile(e.target.files?.[0]);e.target.value='';}}/></label></div>
     <p className="helper">Un SBP exporté ici contient le SVG et toute sa configuration. Sa réouverture remplace les réglages et la liste de fraises actuels par ceux du fichier.</p>
     <div className="file-row"><span className="file-icon">SVG</span><div><strong>{fileName}</strong><small>{parsed.contours.length} contour(s) · {bounds.width.toFixed(2)} × {bounds.height.toFixed(2)} mm estimés</small></div><button className="quiet" onClick={refresh}>Analyser</button></div>
-    <div className="preview stock-preview"><svg viewBox={`${viewMinX-margin} ${-viewMaxY-margin} ${viewMaxX-viewMinX+2*margin} ${viewMaxY-viewMinY+2*margin}`} role="img" aria-label="Placement sur le bloc, zéro en bas à droite, X vers le haut, Y vers la gauche">
+    <div className="preview stock-preview"><svg viewBox={`${viewMinX-margin} ${-viewMaxY-margin} ${viewMaxX-viewMinX+2*margin} ${viewMaxY-viewMinY+2*margin}`} role="img" aria-label={`Placement sur le bloc, zéro ${settings.origin==='center'?'au centre':'en bas à droite'}, X vers le haut, Y vers la gauche`}>
      <g transform="scale(1 -1)">
       <rect x={-previewWidth} y={0} width={previewWidth} height={previewHeight} fill="#52452c" fillOpacity=".45" stroke="#b59c69" strokeWidth="1" vectorEffect="non-scaling-stroke"/>
       {placed.map((c,i)=><polyline key={i} points={c.points.map(p=>`${p.x},${p.y}`).join(' ')} fill="none" stroke={c.closed?'#d8f2b0':'#e4a75d'} strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>)}
       {toolpaths.map((c,i)=><polyline key={i} points={c.points.map(p=>`${p.x},${p.y}`).join(' ')} fill="none" stroke="#79cbe3" strokeWidth="1" strokeDasharray="4 3" vectorEffect="non-scaling-stroke"/>)}
-      <path d={`M 0 0 V ${margin*1.3} M 0 0 H ${-margin*1.3}`} fill="none" stroke="#fff" strokeWidth="2" vectorEffect="non-scaling-stroke"/>
+      <path d={`M ${previewOriginX} ${previewOriginY} v ${margin*1.3} M ${previewOriginX} ${previewOriginY} h ${-margin*1.3}`} fill="none" stroke="#fff" strokeWidth="2" vectorEffect="non-scaling-stroke"/>
      </g>
-     <text x={margin*.12} y={margin*.5} fill="#fff" fontSize={margin*.45}>0,0</text>
-     <text x={margin*.12} y={-margin} fill="#fff" fontSize={margin*.45}>X+</text>
-     <text x={-margin*1.8} y={margin*.5} fill="#fff" fontSize={margin*.45}>Y+</text>
+     <text x={previewOriginX+margin*.12} y={-previewOriginY+margin*.5} fill="#fff" fontSize={margin*.45}>0,0</text>
+     <text x={previewOriginX+margin*.12} y={-previewOriginY-margin} fill="#fff" fontSize={margin*.45}>X+</text>
+     <text x={previewOriginX-margin*1.8} y={-previewOriginY+margin*.5} fill="#fff" fontSize={margin*.45}>Y+</text>
     </svg><div className="preview-label">BLOC VU DE DESSUS · Z=0 SUR SA FACE SUPÉRIEURE</div></div>
     <div className="legend"><span><i className="closed"/>Dessin</span><span><i className="toolpath"/>Centre de fraise</span><span><i className="stock"/>Bloc</span></div>
     <div className="subhead">Bloc et position de la découpe</div>
-    <p className="helper">Origine au coin bas-droit du bloc : X monte, Y va vers la gauche. Toutes les dimensions sont en mm.</p>
+    <div className="field"><label htmlFor="stock-origin">Origine XY sur le bloc</label><select id="stock-origin" value={settings.origin} onChange={e=>update('origin',e.target.value as Settings['origin'])}><option value="bottom-right">Coin inférieur droit</option><option value="center">Centre du bloc</option></select></div>
+    <p className="helper">X positif monte, Y positif va vers la gauche. Les décalages restent mesurés depuis les bords. Toutes les dimensions sont en mm.</p>
+    {settings.origin==='center'&&<p className="warning">⚠ Réglez physiquement le zéro XY au centre du bloc dans SB3. Le parcours utilise des coordonnées négatives et positives : vérifiez les courses disponibles des deux côtés et le comportement de JH. L’application ne règle pas les zéros machine.</p>}
     <div className="field-grid">
      <label>Bloc X (hauteur à l’écran)<input type="number" min="1" value={settings.stockHeight} onChange={e=>update('stockHeight',Number(e.target.value))}/></label>
      <label>Bloc Y (largeur à l’écran)<input type="number" min="1" value={settings.stockWidth} onChange={e=>update('stockWidth',Number(e.target.value))}/></label>
@@ -199,7 +211,9 @@ function App(){
      <label>Avance Z <span>mm/min</span><input type="number" min="1" step="25" value={settings.feedZ} onChange={e=>update('feedZ',Number(e.target.value))}/></label>
     </div>
     <div className="field check-option"><label><input type="checkbox" checked={settings.slowFinalPass} onChange={e=>update('slowFinalPass',e.target.checked)}/> Diviser la dernière passe et ralentir de moitié</label><small>La dernière tranche de profondeur est divisée en deux : la seconde moitié est usinée à la moitié des avances XY et Z.</small></div>
-    <div className="field"><label>Type de contour</label><select value={settings.cutSide} onChange={e=>update('cutSide',e.target.value as Settings['cutSide'])}><option value="outside">Découpe extérieure (compensation extérieure)</option><option value="inside">Découpe intérieure (compensation intérieure)</option><option value="centerline">Suivre la ligne SVG (sans compensation)</option></select><small>La compensation est calculée côté logiciel, pas par le contrôleur.</small></div>
+    <div className="field"><label htmlFor="operation">Type d’usinage</label><select id="operation" value={settings.operation} onChange={e=>update('operation',e.target.value as Settings['operation'])}><option value="cut">Découpe de contour</option><option value="pocket">Poche intérieure</option></select></div>
+    {settings.operation==='cut'?<div className="field"><label>Type de contour</label><select value={settings.cutSide} onChange={e=>update('cutSide',e.target.value as Settings['cutSide'])}><option value="outside">Découpe extérieure (compensation extérieure)</option><option value="inside">Découpe intérieure (compensation intérieure)</option><option value="centerline">Suivre la ligne SVG (sans compensation)</option></select><small>La compensation est calculée côté logiciel, pas par le contrôleur.</small></div>:
+     <div className="field"><label htmlFor="pocket-step">Largeur maximale de passe de poche (% du diamètre)</label><input id="pocket-step" type="number" min="1" max="100" step="1" value={settings.pocketStepPercent} onChange={e=>update('pocketStepPercent',Number(e.target.value))}/><small>La poche suit des contours successifs vers le centre. Des passages supplémentaires peuvent être ajoutés pour couvrir les zones restantes. Les contours imbriqués ou qui se touchent sont refusés.</small><p className="warning">⚠ Plongées verticales : utilisez une fraise adaptée. À 100 %, chaque passage peut engager toute la largeur de la fraise ; adaptez profondeur et avances à la machine et au matériau. Vérifiez le parcours dans SB3 Preview.</p></div>}
     <div className="field-grid"><label>Course utile X (verticale) <span>mm</span><input type="number" min="1" value={settings.machineWidth} onChange={e=>update('machineWidth',Number(e.target.value))}/></label><label>Course utile Y (horizontale) <span>mm</span><input type="number" min="1" value={settings.machineHeight} onChange={e=>update('machineHeight',Number(e.target.value))}/></label></div>
     <div className="summary"><div><span>Passes calculées</span><strong>{Math.ceil(settings.totalDepth/Math.max(settings.passDepth,0.001))+(settings.slowFinalPass?1:0)}</strong></div><div><span>Contours fermés</span><strong>{parsed.contours.filter(c=>c.closed).length}/{parsed.contours.length}</strong></div></div>
     <div className="cut-time" aria-live="polite"><span>Temps de coupe estimé</span><strong>{estimatedMinutes===null?'Indisponible : corrigez les erreurs de validation':formatCutTime(estimatedMinutes)}</strong></div>
@@ -207,7 +221,7 @@ function App(){
    </section>
   </div>
   <section className="panel simulation-panel"><div className="panel-head"><div><span className="step">03</span><h3>Simulation CNC</h3></div><span className="metric">{simulationProgramOverride?'FICHIER SBP':'SBP GÉNÉRÉ'} · X10</span></div>
-   <p className="helper">Lecture des commandes de déplacement du SBP généré ou importé. La vue 3D représente les passes sous forme de sillons en relief, colorés selon leur profondeur. Simulation visuelle accélérée : elle ne remplace pas SB3 Preview et n’exécute aucune commande machine.</p>
+   <p className="helper">Lecture des commandes de déplacement du SBP généré ou importé. La fraise est supposée au zéro XY au départ ; les mouvements JH ne sont pas simulés. Pour un SBP sans indication de repère, le repère sélectionné ci-dessus est supposé. La simulation ne remplace pas SB3 Preview et n’exécute aucune commande machine.</p>
    <div className="simulation-toolbar" role="group" aria-label="Vue de la simulation">
     <button className={simulationView==='3d'?'secondary':'quiet'} onClick={()=>setSimulationView('3d')}>Vue 3D</button>
     <button className={simulationView==='2d'?'secondary':'quiet'} onClick={()=>setSimulationView('2d')}>Vue de dessus</button>
@@ -221,18 +235,18 @@ function App(){
       <polygon points={`${sceneA.x},${sceneA.y} ${sceneB.x},${sceneB.y} ${sceneC.x},${sceneC.y} ${sceneD.x},${sceneD.y}`} fill="#60543e" stroke="#c1a671" strokeWidth="2"/>
       {simulation.program.moves.slice(0,simulationFrame.moveIndex).filter(move=>move.cut&&Math.hypot(move.to.x-move.from.x,move.to.y-move.from.y)>0).map((move,i)=>{
        const depth=Math.max(0,-Math.min(move.fromZ,move.toZ));
-       const from=project3DPoint(move.from.x,move.from.y,move.fromZ,sceneScale,sceneCenter,sceneTop);
-       const to=project3DPoint(move.to.x,move.to.y,move.toZ,sceneScale,sceneCenter,sceneTop);
+       const from=projectSimulationPoint(move.from.x,move.from.y,move.fromZ);
+       const to=projectSimulationPoint(move.to.x,move.to.y,move.toZ);
        return<g key={`cut3d-${i}`}><line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={passColor(depth)} strokeWidth={Math.max((simulation.program!.bitDiameter??settings.bitDiameter)*sceneScale*.42,2)} strokeLinecap="round" opacity=".75"/><line x1={from.x} y1={from.y-1} x2={to.x} y2={to.y-1} stroke="#ffe5b0" strokeWidth="1" opacity=".55"/></g>;
       })}
-      {simulationFrame.moveIndex>=0&&simulation.program.moves[simulationFrame.moveIndex].cut&&(()=>{const move=simulation.program!.moves[simulationFrame.moveIndex],end=simulationFrame.position;if(!end||Math.hypot(move.to.x-move.from.x,move.to.y-move.from.y)===0)return null;const from=project3DPoint(move.from.x,move.from.y,move.fromZ,sceneScale,sceneCenter,sceneTop),to=project3DPoint(end.x,end.y,simulationFrame.z,sceneScale,sceneCenter,sceneTop);return<g><line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={passColor(Math.max(0,-Math.min(move.fromZ,move.toZ)))} strokeWidth={Math.max((simulation.program!.bitDiameter??settings.bitDiameter)*sceneScale*.42,2)} strokeLinecap="round" opacity=".75"/><line x1={from.x} y1={from.y-1} x2={to.x} y2={to.y-1} stroke="#ffe5b0" strokeWidth="1" opacity=".55"/></g>;})()}
+      {simulationFrame.moveIndex>=0&&simulation.program.moves[simulationFrame.moveIndex].cut&&(()=>{const move=simulation.program!.moves[simulationFrame.moveIndex],end=simulationFrame.position;if(!end||Math.hypot(move.to.x-move.from.x,move.to.y-move.from.y)===0)return null;const from=projectSimulationPoint(move.from.x,move.from.y,move.fromZ),to=projectSimulationPoint(end.x,end.y,simulationFrame.z);return<g><line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={passColor(Math.max(0,-Math.min(move.fromZ,move.toZ)))} strokeWidth={Math.max((simulation.program!.bitDiameter??settings.bitDiameter)*sceneScale*.42,2)} strokeLinecap="round" opacity=".75"/><line x1={from.x} y1={from.y-1} x2={to.x} y2={to.y-1} stroke="#ffe5b0" strokeWidth="1" opacity=".55"/></g>;})()}
       <polygon points={`${sceneA.x},${sceneA.y} ${sceneB.x},${sceneB.y} ${sceneC.x},${sceneC.y} ${sceneD.x},${sceneD.y}`} fill="none" stroke="#c1a671" strokeWidth="2"/>
-      <g transform={`translate(${sceneA.x} ${sceneA.y})`} aria-label="Départ, zéro zéro">
+      <g transform={`translate(${projectSimulationPoint(0,0,0).x} ${projectSimulationPoint(0,0,0).y})`} aria-label="Départ, zéro zéro">
        <circle r="5" fill="#d8f2b0" stroke="#fff" strokeWidth="1.5"/><path d="M -10 0 H 10 M 0 -10 V 10" stroke="#fff" strokeWidth="1.5"/><text x="12" y="-9" fill="#fff" fontSize="13">Départ 0,0</text>
       </g>
       {simulationFrame.position&&(()=>{
-       const top=project3DPoint(simulationFrame.position.x,simulationFrame.position.y,Math.max(simulationFrame.z,0)+10,sceneScale,sceneCenter,sceneTop);
-       const tip=project3DPoint(simulationFrame.position.x,simulationFrame.position.y,simulationFrame.z,sceneScale,sceneCenter,sceneTop);
+       const top=projectSimulationPoint(simulationFrame.position.x,simulationFrame.position.y,Math.max(simulationFrame.z,0)+10);
+       const tip=projectSimulationPoint(simulationFrame.position.x,simulationFrame.position.y,simulationFrame.z);
        const radius=Math.max((simulation.program.bitDiameter??settings.bitDiameter)*sceneScale*.22,4);
        return<g aria-label={`Fraise en X ${simulationFrame.position.x.toFixed(1)}, Y ${simulationFrame.position.y.toFixed(1)}, Z ${simulationFrame.z.toFixed(1)}`}>
         <path d={`M ${top.x-radius} ${top.y} L ${tip.x-radius} ${tip.y} L ${tip.x+radius} ${tip.y} L ${top.x+radius} ${top.y} Z`} fill="#79cbe3" fillOpacity=".72" stroke="#b6efff" strokeWidth="1.5"/>
@@ -245,6 +259,7 @@ function App(){
      <div className="preview stock-preview simulation-preview"><svg viewBox={`${-simulationStockWidth-simulationMargin} ${-simulationStockHeight-simulationMargin} ${simulationStockWidth+2*simulationMargin} ${simulationStockHeight+2*simulationMargin}`} role="img" aria-label="Simulation du déplacement de la fraise vue de dessus">
       <g transform="scale(1 -1)">
        <rect x={-simulationStockWidth} y={0} width={simulationStockWidth} height={simulationStockHeight} fill="#52452c" fillOpacity=".45" stroke="#b59c69" strokeWidth="1" vectorEffect="non-scaling-stroke"/>
+       <g transform={`translate(${-simulationOriginY} ${simulationOriginX})`}>
        {simulation.program.moves.slice(0,simulationFrame.moveIndex).filter(move=>move.cut&&Math.hypot(move.to.x-move.from.x,move.to.y-move.from.y)>0).map((move,i)=><line key={`done-${i}`} x1={-move.from.y} y1={move.from.x} x2={-move.to.y} y2={move.to.x} stroke={passColor(Math.max(0,-Math.min(move.fromZ,move.toZ)))} strokeWidth={Math.max(simulation.program!.bitDiameter??settings.bitDiameter,1)} strokeLinecap="round" opacity=".75"/>)}
        {simulationFrame.moveIndex>=0&&simulation.program.moves[simulationFrame.moveIndex].cut&&(()=>{const move=simulation.program!.moves[simulationFrame.moveIndex],end=simulationFrame.position;return end&&Math.hypot(move.to.x-move.from.x,move.to.y-move.from.y)>0?<line x1={-move.from.y} y1={move.from.x} x2={-end.y} y2={end.x} stroke={passColor(Math.max(0,-Math.min(move.fromZ,move.toZ)))} strokeWidth={Math.max(simulation.program!.bitDiameter??settings.bitDiameter,1)} strokeLinecap="round" opacity=".75"/>:null;})()}
        <circle cx="0" cy="0" r="3" fill="#d8f2b0" stroke="#fff" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
@@ -252,8 +267,9 @@ function App(){
        {simulationFrame.position&&<g transform={`translate(${-simulationFrame.position.y} ${simulationFrame.position.x})`}>
         <circle r={Math.max((simulation.program.bitDiameter??settings.bitDiameter)/2,1)} fill={simulationFrame.z<0?'#ff775d':'#79cbe3'} fillOpacity=".32" stroke={simulationFrame.z<0?'#ff907b':'#a5e7f7'} strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
        </g>}
+       </g>
       </g>
-      <text x={simulationMargin*.12} y={simulationMargin*.5} fill="#d8f2b0" fontSize={simulationMargin*.38}>Départ 0,0</text>
+      <text x={-simulationOriginY+simulationMargin*.12} y={-simulationOriginX+simulationMargin*.5} fill="#d8f2b0" fontSize={simulationMargin*.38}>Départ 0,0</text>
      </svg><div className="preview-label">BLOC VU DE DESSUS · Z=0 SUR SA FACE SUPÉRIEURE</div></div>}
     <div className="simulation-controls">
      <div className="tool-actions">
@@ -271,7 +287,7 @@ function App(){
    {validation.errors.length===0?<p className="ok">Les contrôles logiciels de base sont passés. Cela ne remplace pas la simulation SB3 ni la vérification physique du montage.</p>:<ul className="issues">{validation.errors.map((e,i)=><li key={i}>{e}</li>)}</ul>}
    {validation.warnings.map((w,i)=><p className="warning" key={i}>⚠ {w}</p>)}
    <div className="export-row"><div><strong>Prêt à exporter ?</strong><small>SB3 · OpenSBP · Z zéro sur le dessus du bois</small></div><button className="primary" disabled={validation.errors.length>0||code.startsWith('; Génération bloquée')} onClick={()=>{download(fileName.replace(/\.svg$/i,'')+'.sbp',code);setNotice('Fichier SBP téléchargé. Ouvrez-le dans SB3 Preview avant toute coupe.')}}>Exporter le SBP ↗</button></div>
-   <div className="export-row"><div><strong>Essai à 0,1 mm</strong><small>Une seule passe par contour · moteur C6 actif · sans données de projet réimportables</small></div><button className="secondary" disabled={!!testProgram.error} onClick={()=>{download(fileName.replace(/\.svg$/i,'')+'-test-01mm.sbp',testProgram.code);setNotice('SBP de test téléchargé : une passe à 0,1 mm par contour, sans données de projet. Les profondeurs du programme normal sont inchangées. Vérifiez SB3 Preview avant usinage.');}}>Exporter le SBP de test</button></div>
+   <div className="export-row"><div><strong>Essai à 0,1 mm</strong><small>Une seule profondeur par parcours · moteur C6 actif · sans données de projet réimportables</small></div><button className="secondary" disabled={!!testProgram.error} onClick={()=>{download(fileName.replace(/\.svg$/i,'')+'-test-01mm.sbp',testProgram.code);setNotice('SBP de test téléchargé : une profondeur à 0,1 mm par parcours, sans données de projet. Les profondeurs du programme normal sont inchangées. Vérifiez SB3 Preview avant usinage.');}}>Exporter le SBP de test</button></div>
    {testProgram.error&&<p className="warning">Export de test bloqué : {testProgram.error}</p>}
   </section>
   <footer><span>SHOPBOT SVG STUDIO · PROTOTYPE</span><span>Démarrage moteur C6 avant PAUSE · Vérification opérateur obligatoire</span></footer>

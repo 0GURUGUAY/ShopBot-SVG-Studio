@@ -6,7 +6,7 @@ import { getSimulationFrame, parseSbpSimulation } from '../src/simulation';
 
 const settings:Settings={
  bitDiameter:3.175,totalDepth:2,passDepth:2,safeZ:10,feedXY:1200,feedZ:300,
- slowFinalPass:false,cutSide:'centerline',machineWidth:500,machineHeight:500,
+ slowFinalPass:false,operation:'cut',pocketStepPercent:100,cutSide:'centerline',origin:'bottom-right',machineWidth:500,machineHeight:500,
  stockWidth:200,stockHeight:100,stockThickness:18,offsetRight:10,offsetBottom:10,rotation:0
 };
 const svg='<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="40mm" viewBox="0 0 50 40"><rect x="10" y="10" width="20" height="15"/></svg>';
@@ -43,6 +43,15 @@ describe('simulation SBP',()=>{
   const simulation=parseSbpSimulation('J2,15,25\nMZ,-1\nM2,20,25\n');
   expect(simulation.moves[0]).toMatchObject({from:{x:0,y:0},to:{x:15,y:25},cut:false});
   expect(getSimulationFrame(simulation,simulation.moves[0].duration).position).toEqual({x:15,y:25});
+ });
+ it('reads the centered origin from generated normal and test-style programs',()=>{
+  const code=generateSbp(parseSvg(svg).contours,{...settings,origin:'center'});
+  const simulation=parseSbpSimulation(code);
+  expect(simulation.origin).toBe('center');
+  expect(getSimulationFrame(simulation,0).position).toEqual({x:0,y:0});
+  expect(simulation.moves.some(move=>move.to.x<0&&move.to.y<0)).toBe(true);
+  expect(parseSbpSimulation(generateSbp(parseSvg(svg).contours,settings)).origin).toBe('bottom-right');
+  expect(parseSbpSimulation('J2,10,10').origin).toBeUndefined();
  });
 
  it('rejects unknown commands instead of showing an incomplete simulation',()=>{
